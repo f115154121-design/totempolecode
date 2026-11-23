@@ -248,6 +248,15 @@ int   starset_up_prev = 0;
 // dc term was under one count, so only the gain moved.
 #define VIN_GAIN 0.24544f
 
+// Vbus sense gain [V per ADC count]. Recalibrated 2026-11-23 after the Vbus
+// sense board was reworked: with AC applied and no switching the bus charges
+// to the line peak (110 Vac -> 155 V, less the body-diode drops, ~152 V) and
+// ADCRESULT4 read 2121. The zero (the 2029 in adc_isr) did not move, so
+//   VBUS_GAIN = 152 / (2121 - 2029) = 152 / 92 = 1.6522   (old board: 0.48604)
+// The 152 V is inferred from the line, not metered - a DMM across Cbus in the
+// same no-switching state would pin it down.
+#define VBUS_GAIN 1.6522f
+
 // PFC outer voltage loop (VoltageLoop, one update per line cycle).
 // Was 0.1 / 0.01, which put the crossover at 0.006 Hz - an integral time
 // constant near 28 s, so a load step left Vo off by ~9 V for tens of seconds
@@ -684,7 +693,7 @@ __interrupt void adc_isr(void)
     Vbus = AdcResult.ADCRESULT4 - 2029;
 
     Iin_real  = Iin  * 0.0222222;
-    Vbus_real = Vbus * 0.48604;
+    Vbus_real = Vbus * VBUS_GAIN;
     Vout_real = Vout * 0.123668;
     Vin_real = Vin * VIN_GAIN;
 
