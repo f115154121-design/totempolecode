@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 580" width="900" height="580" font-family="Microsoft JhengHei, sans-serif">
+  <rect width="900" height="580" fill="#FAFAF7"/>
+  <text x="30" y="32" font-size="19" font-weight="bold" fill="#14213D">負半周:CMP 切三角波後,放電臂落在哪一側</text>
+
+  <!-- ADC sample instants -->
+  <line x1="380" y1="62" x2="380" y2="500" stroke="#14213D" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <line x1="700" y1="62" x2="700" y2="500" stroke="#14213D" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="380" y="56" font-size="13" font-weight="bold" fill="#14213D" text-anchor="middle">CTR = 0,ADC 取樣</text>
+  <text x="700" y="56" font-size="13" font-weight="bold" fill="#14213D" text-anchor="middle">CTR = 0,ADC 取樣</text>
+
+  <!-- ================= panel A : original ================= -->
+  <text x="30" y="92" font-size="16" font-weight="bold" fill="#C8553D">原本</text>
+  <text x="30" y="112" font-size="12" fill="#5F6B7A">CMP = d × 2250</text>
+  <text x="212" y="84" font-size="11" fill="#5F6B7A" text-anchor="end">PRD</text>
+  <text x="212" y="174" font-size="11" fill="#5F6B7A" text-anchor="end">0</text>
+  <polyline points="220,80 380,170 540,80 700,170 860,80" fill="none" stroke="#9AA3AF" stroke-width="1.6"/>
+  <line x1="220" y1="143" x2="860" y2="143" stroke="#14213D" stroke-width="1.2" stroke-dasharray="2 3"/>
+  <text x="864" y="147" font-size="12" fill="#14213D">CMP</text>
+  <!-- carrier above CMP = discharge arm on -->
+  <polyline points="220,80 332,143" fill="none" stroke="#E9A23B" stroke-width="5"/>
+  <polyline points="428,143 540,80 652,143" fill="none" stroke="#E9A23B" stroke-width="5"/>
+  <polyline points="748,143 860,80" fill="none" stroke="#E9A23B" stroke-width="5"/>
+  <g stroke="#C9CED6" stroke-width="1">
+    <line x1="332" y1="143" x2="332" y2="214"/><line x1="428" y1="143" x2="428" y2="214"/>
+    <line x1="652" y1="143" x2="652" y2="214"/><line x1="748" y1="143" x2="748" y2="214"/>
+  </g>
+  <text x="30" y="200" font-size="14" font-weight="bold" fill="#1F2933">放電臂 EPWM1B</text>
+  <text x="30" y="216" font-size="12" fill="#C8553D">計數高於 CMP 時導通</text>
+  <rect x="220" y="190" width="112" height="24" fill="#E9A23B"/>
+  <rect x="428" y="190" width="224" height="24" fill="#E9A23B"/>
+  <rect x="748" y="190" width="112" height="24" fill="#E9A23B"/>
+  <text x="30" y="246" font-size="14" font-weight="bold" fill="#0F8B8D">Buck 上臂</text>
+  <rect x="301.5" y="230" width="157" height="24" fill="#0F8B8D"/>
+  <rect x="621.5" y="230" width="157" height="24" fill="#0F8B8D"/>
+  <text x="864" y="207" font-size="12" font-weight="bold" fill="#C8553D">山頂</text>
+  <text x="864" y="247" font-size="12" font-weight="bold" fill="#0F8B8D">谷底</text>
+
+  <line x1="30" y1="276" x2="870" y2="276" stroke="#DDE1E6" stroke-width="1"/>
+
+  <!-- ================= panel B : now ================= -->
+  <text x="30" y="318" font-size="16" font-weight="bold" fill="#2E7D5B">現在</text>
+  <text x="30" y="338" font-size="12" fill="#5F6B7A">CMP = (1 − d) × 2250</text>
+  <text x="212" y="310" font-size="11" fill="#5F6B7A" text-anchor="end">PRD</text>
+  <text x="212" y="400" font-size="11" fill="#5F6B7A" text-anchor="end">0</text>
+  <polyline points="220,306 380,396 540,306 700,396 860,306" fill="none" stroke="#9AA3AF" stroke-width="1.6"/>
+  <line x1="220" y1="333" x2="860" y2="333" stroke="#14213D" stroke-width="1.2" stroke-dasharray="2 3"/>
+  <text x="864" y="337" font-size="12" fill="#14213D">CMP</text>
+  <!-- carrier below CMP = discharge arm on -->
+  <polyline points="268,333 380,396 492,333" fill="none" stroke="#E9A23B" stroke-width="5"/>
+  <polyline points="588,333 700,396 812,333" fill="none" stroke="#E9A23B" stroke-width="5"/>
+  <g stroke="#C9CED6" stroke-width="1">
+    <line x1="268" y1="333" x2="268" y2="440"/><line x1="492" y1="333" x2="492" y2="440"/>
+    <line x1="588" y1="333" x2="588" y2="440"/><line x1="812" y1="333" x2="812" y2="440"/>
+  </g>
+  <text x="30" y="426" font-size="14" font-weight="bold" fill="#1F2933">放電臂 EPWM1B</text>
+  <text x="30" y="442" font-size="12" fill="#2E7D5B">計數低於 CMP 時導通</text>
+  <rect x="268" y="416" width="224" height="24" fill="#E9A23B"/>
+  <rect x="588" y="416" width="224" height="24" fill="#E9A23B"/>
+  <text x="30" y="472" font-size="14" font-weight="bold" fill="#0F8B8D">Buck 上臂</text>
+  <rect x="301.5" y="456" width="157" height="24" fill="#0F8B8D"/>
+  <rect x="621.5" y="456" width="157" height="24" fill="#0F8B8D"/>
+  <text x="864" y="433" font-size="12" font-weight="bold" fill="#2E7D5B">谷底</text>
+  <text x="864" y="473" font-size="12" font-weight="bold" fill="#0F8B8D">谷底</text>
+
+  <!-- caption -->
+  <text x="30" y="530" font-size="14" fill="#1F2933">放電臂的導通寬度相同,都是 1 − d。原本落在山頂,和 Buck 錯開;現在落在谷底,和 Buck 同一側。</text>
+  <text x="30" y="554" font-size="12" fill="#5F6B7A">以 d = 0.3 為例。三角波與 ADC 取樣點在兩種寫法中完全相同。</text>
+</svg>

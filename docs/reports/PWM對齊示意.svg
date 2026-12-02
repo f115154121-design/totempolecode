@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 480" width="900" height="480" font-family="Microsoft JhengHei, sans-serif">
+  <rect width="900" height="480" fill="#FAFAF7"/>
+  <text x="30" y="32" font-size="19" font-weight="bold" fill="#14213D">原本與改進後的差別:PFC 放電的脈波有沒有對齊 Buck</text>
+
+  <!-- Buck conduction windows, shaded through all rows -->
+  <rect x="352.5" y="128" width="135" height="272" fill="#0F8B8D" opacity="0.09"/>
+  <rect x="652.5" y="128" width="135" height="272" fill="#0F8B8D" opacity="0.09"/>
+
+  <!-- ADC sample instants -->
+  <line x1="420" y1="112" x2="420" y2="400" stroke="#14213D" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <line x1="720" y1="112" x2="720" y2="400" stroke="#14213D" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="420" y="58" font-size="13" font-weight="bold" fill="#14213D" text-anchor="middle">CTR = 0,ADC 取樣</text>
+  <text x="720" y="58" font-size="13" font-weight="bold" fill="#14213D" text-anchor="middle">CTR = 0,ADC 取樣</text>
+
+  <!-- carrier -->
+  <text x="30" y="96" font-size="14" fill="#1F2933">載波</text>
+  <polyline points="270,72 420,112 570,72 720,112 870,72" fill="none" stroke="#5F6B7A" stroke-width="1.8"/>
+
+  <!-- Buck -->
+  <text x="30" y="150" font-size="14" font-weight="bold" fill="#0F8B8D">Buck 從 bus 抽電流</text>
+  <text x="30" y="167" font-size="12" fill="#5F6B7A">永遠以 CTR = 0 為中心</text>
+  <rect x="352.5" y="136" width="135" height="30" fill="#0F8B8D"/>
+  <rect x="652.5" y="136" width="135" height="30" fill="#0F8B8D"/>
+
+  <!-- positive half -->
+  <text x="30" y="206" font-size="12" fill="#5F6B7A">正半周(兩種寫法相同)</text>
+  <text x="30" y="228" font-size="14" font-weight="bold" fill="#1F2933">PFC 放電到 bus</text>
+  <text x="30" y="245" font-size="12" fill="#2E7D5B">和 Buck 重疊</text>
+  <rect x="337.5" y="214" width="165" height="30" fill="#E9A23B"/>
+  <rect x="637.5" y="214" width="165" height="30" fill="#E9A23B"/>
+
+  <!-- negative half -->
+  <line x1="30" y1="266" x2="870" y2="266" stroke="#DDE1E6" stroke-width="1"/>
+  <text x="30" y="286" font-size="12" fill="#5F6B7A">負半周</text>
+  <text x="30" y="308" font-size="14" font-weight="bold" fill="#C8553D">原本:PFC 放電到 bus</text>
+  <text x="30" y="325" font-size="12" fill="#C8553D">跑到載波頂端,和 Buck 錯開</text>
+  <rect x="270" y="294" width="82.5" height="30" fill="#E9A23B" stroke="#C8553D" stroke-width="2" stroke-dasharray="6 4"/>
+  <rect x="487.5" y="294" width="165" height="30" fill="#E9A23B" stroke="#C8553D" stroke-width="2" stroke-dasharray="6 4"/>
+  <rect x="787.5" y="294" width="82.5" height="30" fill="#E9A23B" stroke="#C8553D" stroke-width="2" stroke-dasharray="6 4"/>
+
+  <text x="30" y="368" font-size="14" font-weight="bold" fill="#2E7D5B">改進後:PFC 放電到 bus</text>
+  <text x="30" y="385" font-size="12" fill="#2E7D5B">搬回 CTR = 0,和 Buck 重疊</text>
+  <rect x="337.5" y="354" width="165" height="30" fill="#E9A23B" stroke="#2E7D5B" stroke-width="2"/>
+  <rect x="637.5" y="354" width="165" height="30" fill="#E9A23B" stroke="#2E7D5B" stroke-width="2"/>
+
+  <!-- caption -->
+  <text x="30" y="432" font-size="14" fill="#1F2933">bus 電容只吸收「放電 − 抽出」的差。重疊時互相抵銷;錯開時全由 10 µF 承擔,漣波從 18 V 變成 27 V。</text>
+  <text x="30" y="456" font-size="12" fill="#5F6B7A">ADC 取樣的時間點在兩種寫法中都一樣。脈波寬度為示意。</text>
+</svg>

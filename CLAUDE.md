@@ -5,8 +5,8 @@ Totem-pole 無橋 PFC + Buck（後接雙邊 LCC 無線充電），TMS320F28069�
 
 ## 專案結構
 
-- `phaselock/main.c`：目前主要的 PFC + Buck 控制程式（PLL、`currentloop()`、`VoltageLoop()`、`Busloop()`、`UpdateVref()`）
-- `phaselock/test_pll_pwm.c`：PLL／PWM 台架測試（與 main.c 二擇一編譯）
+- `phaselock/140V.c`：PFC + Buck 控制程式，浮動 bus（`|vac|+40`，最低 140 V）。PLL、`currentloop()`、`VoltageLoop()`、`Busloop()`、`UpdateVref()` 都在這裡（原 `main.c`）
+- `phaselock/400V.c`：同一份程式的固定 400 V bus 版，差異列在檔頭。與 140V.c 二擇一編譯，在 `.cproject` 的 `excluding` 切換
 - `1150421PFC+PRI_WPT+SPI_FPU/`：PFC + 一次側 WPT，nRF24L01 接收
 - `1150428SEC_WPT+SPI/`：二次側 WPT，nRF24L01 發送
 - `psim_*.c`：PSIM C-block 版本
@@ -36,8 +36,9 @@ Totem-pole 無橋 PFC + Buck（後接雙邊 LCC 無線充電），TMS320F28069�
 - **PFC 快臂（EPwm1）的載波極性隨半周切換（2026-11-13）**。Cbus 只有 10 µF，20 kHz 漣波取決於 PFC 灌入與 Buck 抽出的脈波有沒有重疊，載波同步不等於脈波對齊。
   - Buck 上臂（EPWM3A）以 CTR=0 為中心導通。PFC 灌入 bus 的是導通 `1−d` 的那一臂：固定極性時正半周是 EPWM1A（中心 CTR=0），負半周是 EPWM1B（中心 CTR=PRD），與 Buck 錯開半個週期。
   - 700 W 輸入峰值實測 bus 漣波：正半周 18 V p-p、負半周 27 V p-p（模型 18.1 / 26.6）。這就是正負半周 Vbus 不對稱的來源，與 PLL、Vin 零點無關。
-  - 修法在 `PfcDrive()`：負半周反轉 EPwm1 的 AQ 極性，兩個半周都用 `CMP = (1−d)·PRD`。**尚未上機驗證。**
-  - AQCTL 沒有影子暫存器，極性只能在軟體強制已經生效（兩臂皆關）之後切換。關斷一律走 `PfcLegOff()`；**不可直接寫 `CMPA=0 / CMPB=2250`**，反極性下那代表兩臂全開。
+  - 修法在 `PfcDrive()`：讓導通 `1−d` 的那一臂在兩個半周都以 CTR=0 為中心。EPwm1 的動作規則在初始化時固定為 `CAU=SET, CAD=CLEAR, CBU=CLEAR, CBD=SET`（AQCTLA 與 AQCTLB 相同），**運轉中不寫 AQCTL**。載波的哪一側只由比較值決定：正半周 `CMPA=PRD（停用）, CMPB=(1−d)·PRD`；負半周 `CMPA=(1−d)·PRD, CMPB=0（停用）`。
+  - 運轉中只寫有影子的暫存器（CMPA、CMPB、AQCSFRC），全部在 CTR=0 同步載入。兩臂由同一個訊號互補產生，任何比較值組合都不會讓兩臂同時導通。代價是比較值無法再表示「兩臂全關」，**關斷一律走 `PfcLegOff()`（軟體強制）**。
+  - 驗證狀態：前一版（commit 92886eb，零交越時改寫 AQCTL）已上機通過。固定規則的這一版已編譯並通過逐計數模型，**待上機複驗**。
   - 即使對齊仍有約 18 V p-p（空載 10 V），來自 Lb = 75 µH 的 34 A 漣波電流。ADC 在 CTR=0 取樣，`Vbus_real` 比真實平均值高約 7 V，兩個半周相同，所以 DSP 看不到這個不對稱。
 
 ## 硬體（2026-10-16 實測）
