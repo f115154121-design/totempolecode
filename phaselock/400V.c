@@ -119,7 +119,12 @@ float Vout_ref = 0;
 // never drops below its 0.10 starting value.
 #define BUCK_PRELOAD_DUTY 0.10f
 #define BUCK_DUTY_MIN     0.10f   // floor while regulating
-#define VOUT_SOFT_FINAL   100.0f
+// Efficiency comparison, stage 1: Vo = 60 V in BOTH 140V.c and 400V.c so the
+// two bus modes run the same output and load (13.7 ohm, 263 W). With Lb still
+// 75 uH, Vo = 100 V on a fixed 300 V bus means 44.4 A p-p ripple and a 29.5 A
+// peak; Vo = 60 V brings that to 32.0 A p-p / 20.4 A, below the ~24 A the
+// 140 V version has already run. Restore 100 V in both together.
+#define VOUT_SOFT_FINAL   60.0f
 #define VOUT_SOFT_STEP    0.004f
 float Vout_soft = 0;
 
@@ -133,6 +138,7 @@ struct dbg_snapshot {
     float Vref, Vbus_real;       // bus target vs actual
     float Ve, Vout_ref;          // outer-loop error and its target
     float Vout_soft, Vout_real;  // Buck command vs actual output
+    Uint16 Vout_adc;             // raw ADCRESULT3 - read next to a DMM to calibrate Vout
     float Vo_filt;               // what the outer loop actually compares against
     float b1, Iin_real;          // line reconstruction and input current
     float duty, Vbus_duty;       // PFC and Buck duty
@@ -171,6 +177,20 @@ struct dbg_snapshot dbg;
 #define VBUS_REF        300.0f   // fixed bus reference [V] - stage 1 of 2
 #define VBUS_TRIP_V     330.0f
 #define VBUS_OV_CONFIRM 2       // consecutive samples (see protect())
+// Zero-crossing blanking of the bus over-voltage check (2026-12-02).
+// Near a zero crossing 1-d = |v|/Vbus is small, so the PFC fast-leg edge
+// lands (1-d)*25 us after CTR=0 - right on top of the ADC sequence
+// (Vout/Vbus are converted ~1.5-2.5 us after the trigger). For |v| below
+// ~23 V the sampled Vbus is switching noise: on the bench two consecutive
+// samples read 339/340 V on a 280 V bus and tripped. Real over-voltage
+// cannot start here - the line delivers almost no energy near zero:
+//   E = Vpk*Ipk * integral(sin^2) over +-1 ms = 2 * 155 * 3.4 * 0.029 ms = 31 mJ
+//   dV = E / (C*Vbus) = 31 mJ / (10 uF * 300 V) = ~10 V   (31 V at Ipre = 10.5)
+// even if the Buck stops dead at the window's start. |b1| < 30 V is about
+// +-11 deg (+-0.5 ms), half that window. Only while the PFC is switching
+// with the PLL locked; otherwise b1 is not a trustworthy line phase and the
+// check runs on every sample. The input over-current trip is never blanked.
+#define VBUS_OV_BLANK_V 30.0f
 
 //----- input over-current trip --------------------------------------
 // Has to clear the peak the outer loop is allowed to command (IPRE_MAX_FINAL)
@@ -266,6 +286,8 @@ float dbg_Ipre[DBG_LEN];
 float dbg_Vin_real[DBG_LEN];
 float dbg_Vbus_real[DBG_LEN];
 float dbg_Ii_sum[DBG_LEN];
+Uint16 dbg_Vout_adc[DBG_LEN];   // raw ADCRESULT3 (zero 2032); Uint16 = 1 word per sample
+float dbg_Vout_real[DBG_LEN];
 int   dbg_index = 0;
 int   dbg_armed = 0;
 int   dbg_done = 0;
@@ -301,6 +323,20 @@ int   starset_up_prev = 0;
 // INA gain was restored and are NOT valid any more.
 #define VBUS_ZERO 2022
 #define VBUS_GAIN 0.2640f
+
+// Vout sense (ADCRESULT3). Calibrated 2026-12-02 on 400V.c running, DMM on
+// Vo = 45.5 V. Zero: unpowered mean 2032.7. One captured line cycle:
+//   whole-cycle mean 2492.7      -> 45.5 / 460.7 = 0.0989
+//   without idx 72..175 (2473.8) -> 45.5 / 441.8 = 0.103
+// Those 104 samples carry two humps (+13 V each) locked to the negative half
+// cycle: one starts the sample the slow leg hands over to Q3, one ends at
+// the negative line peak. Not yet known whether they are real Vo or
+// common-mode pickup. 0.103 assumes pickup. If they turn out real, the true
+// gain is 0.0989 and Vo sits 4 % under the target (57.5 V for 60) - the
+// safe side; the other choice would overshoot to 62.6 V and raise the bus.
+// The old 0.123668 was never calibrated and read 25 % high.
+#define VOUT_ZERO 2032
+#define VOUT_GAIN 0.103f
 
 // PFC outer voltage loop (VoltageLoop, one update per line cycle).
 // Was 0.1 / 0.01, which put the crossover at 0.006 Hz - an integral time
@@ -736,12 +772,12 @@ __interrupt void adc_isr(void)
     Vin  = AdcResult.ADCRESULT0 - 1548;
     Iin  = AdcResult.ADCRESULT1 - 2034;
     Iout = AdcResult.ADCRESULT2 - 2020;
-    Vout = AdcResult.ADCRESULT3 - 2032;
-    Vbus = AdcResult.ADCRESULT4 - VBUS_ZERO;
+    Vout = AdcResult.ADCRESULT3 - VOUT_ZERO;
+    Vbus = AdcResult.ADCRESULT4 - 2022;
 
     Iin_real  = Iin  * 0.0222222;
     Vbus_real = Vbus * VBUS_GAIN;
-    Vout_real = Vout * 0.123668;
+    Vout_real = Vout * VOUT_GAIN;
     Vin_real = Vin * VIN_GAIN;
 
     lowpass();
@@ -883,6 +919,8 @@ __interrupt void adc_isr(void)
                     dbg_Vin_real[dbg_index]   = Vin_real;
                     dbg_Vbus_real[dbg_index]  = Vbus_real;
                     dbg_Ii_sum[dbg_index]     = Ii_sum;
+                    dbg_Vout_adc[dbg_index]   = AdcResult.ADCRESULT3;
+                    dbg_Vout_real[dbg_index]  = Vout_real;
                     dbg_index++;
                     if(dbg_index >= DBG_LEN)
                     {
@@ -928,6 +966,7 @@ __interrupt void adc_isr(void)
         dbg.Vref      = Vref;       dbg.Vbus_real = Vbus_real;
         dbg.Ve        = Ve;         dbg.Vout_ref  = Vout_ref;
         dbg.Vout_soft = Vout_soft;  dbg.Vout_real = Vout_real;
+        dbg.Vout_adc  = AdcResult.ADCRESULT3;
         dbg.Vo_filt   = Vo_filt;
         dbg.b1        = b1;         dbg.Iin_real  = Iin_real;
         dbg.duty      = duty;       dbg.Vbus_duty = Vbus_duty;
@@ -1246,8 +1285,10 @@ void protect(void)
     if(protectFLAG)
         goto ProtectLED;
 
-    if(Vbus_real > VBUS_TRIP_V) vbus_ov_count++;
-    else                        vbus_ov_count = 0;
+    if(starset_up && PLL_flag && fabsf(b1) < VBUS_OV_BLANK_V)
+        vbus_ov_count = 0;                      // zero-crossing blanking, see VBUS_OV_BLANK_V
+    else if(Vbus_real > VBUS_TRIP_V) vbus_ov_count++;
+    else                             vbus_ov_count = 0;
 
     if(fabsf(Iin_real) > IIN_TRIP_A || vbus_ov_count >= VBUS_OV_CONFIRM)
     {
