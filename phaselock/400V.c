@@ -165,8 +165,11 @@ struct dbg_snapshot dbg;
 // with Lb = 375 uH, 424 V with 75 uH (see VOUT_SOFT_STEP). 440 V stays under a 450 V bus
 // capacitor; with a >= 500 V capacitor it can go to 480 V (the sense full
 // scale is about 518 V).
-#define VBUS_REF        400.0f   // fixed bus reference [V]
-#define VBUS_TRIP_V     440.0f
+// STAGED: run at 300 V first, then 400 V. At 300 V the trip keeps the same
+// ~5 % margin over the scaled start-up peak (419 V * 0.75 = ~314 V) as 440 V
+// does at 400 V. For the 400 V stage set VBUS_REF 400 / VBUS_TRIP_V 440.
+#define VBUS_REF        300.0f   // fixed bus reference [V] - stage 1 of 2
+#define VBUS_TRIP_V     330.0f
 #define VBUS_OV_CONFIRM 2       // consecutive samples (see protect())
 
 //----- input over-current trip --------------------------------------
