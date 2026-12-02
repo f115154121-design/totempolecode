@@ -6,8 +6,7 @@
 //     instead of following |b1|+40 (UpdateVref).
 //   - Output soft start 5x faster, VOUT_SOFT_STEP = 0.004 (80 V/s, ~1 s):
 //     the slow 140V.c ramp lets the start-up bus overshoot to ~464 V.
-//   - Vbus sense: new divider (R6 = R7 = 750 ohm, R14 not fitted) behind the
-//     +1.65 V level shifter, VBUS_ZERO / VBUS_GAIN.
+//   - (Vbus sense VBUS_ZERO / VBUS_GAIN: same calibrated block as 140V.c.)
 //   - Over-voltage trip VBUS_TRIP_V = 440 V.
 //
 // The bus is not regulated directly. With a fixed duty the synchronous Buck is
@@ -284,15 +283,21 @@ int   starset_up_prev = 0;
 // dc term was under one count, so only the gain moved.
 #define VIN_GAIN 0.24544f
 
-// Vbus sense, board rev. 2026-11 (R1-R5, R8-R12 = 47k, R6 = R7 = 750, R14 not
-// fitted, C1 = C2 = 1 nF), followed by the +1.65 V level shifter (gain 1):
-//   board out = Vbus * 1.5k / 471.5k = 0.003181 * Vbus   (500 V -> 1.59 V)
-//   VBUS_GAIN = (3.3 / 4096) / 0.003181 = 0.2533 V per count
-// VBUS_ZERO is the ADCRESULT4 reading with the bus at 0 V. 2029 is the old
-// board's value: re-read it with the new board unpowered, then check one point
-// against a DMM at about 200 V (expect VBUS_ZERO + ~790).
-#define VBUS_ZERO 2029
-#define VBUS_GAIN 0.2533f
+// Vbus sense [V per ADC count], calibrated 2026-12-02 (same block in 400V.c).
+// Chain: Vbus -> sense board -> +1.6 V level-shift board -> ADCINx.
+//   Sense board: R1-R5, R8-R12 = 47k, R6 = R7 = 830, R14 = 20-22k
+//     (INA gain measured 5.34), C1 = C2 = 1 nF. Output 0.0188 V per V:
+//     400 V -> 7.5 V, 440 V -> 8.3 V. Keep the bus trip under ~470 V, where
+//     the output reaches the knee of the 9.1 V output zeners.
+//   Level-shift board: +1.6 V offset AND a gain of ~0.162 (built for +-10 V
+//     inputs), which is why the INA gain is needed.
+// Calibration: unpowered, ADCRESULT4 = 2022 (VBUS_ZERO). 115 Vac, no
+// switching: DMM on the bus 157.1 V, ADCRESULT4 = 2617, so
+//   VBUS_GAIN = 157.1 / (2617 - 2022) = 157.1 / 595 = 0.2640
+// Earlier constants (0.48604, 1.6522, 1.468) belong to the board before the
+// INA gain was restored and are NOT valid any more.
+#define VBUS_ZERO 2022
+#define VBUS_GAIN 0.2640f
 
 // PFC outer voltage loop (VoltageLoop, one update per line cycle).
 // Was 0.1 / 0.01, which put the crossover at 0.006 Hz - an integral time

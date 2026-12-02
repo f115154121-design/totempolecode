@@ -248,14 +248,21 @@ int   starset_up_prev = 0;
 // dc term was under one count, so only the gain moved.
 #define VIN_GAIN 0.24544f
 
-// Vbus sense gain [V per ADC count]. Recalibrated 2026-11-23 after the Vbus
-// sense board was reworked: with AC applied and no switching the bus charges
-// to the line peak (110 Vac -> 155 V, less the body-diode drops, ~152 V) and
-// ADCRESULT4 read 2121. The zero (the 2029 in adc_isr) did not move, so
-//   VBUS_GAIN = 152 / (2121 - 2029) = 152 / 92 = 1.6522   (old board: 0.48604)
-// The 152 V is inferred from the line, not metered - a DMM across Cbus in the
-// same no-switching state would pin it down.
-#define VBUS_GAIN 1.6522f
+// Vbus sense [V per ADC count], calibrated 2026-12-02 (same block in 400V.c).
+// Chain: Vbus -> sense board -> +1.6 V level-shift board -> ADCINx.
+//   Sense board: R1-R5, R8-R12 = 47k, R6 = R7 = 830, R14 = 20-22k
+//     (INA gain measured 5.34), C1 = C2 = 1 nF. Output 0.0188 V per V:
+//     400 V -> 7.5 V, 440 V -> 8.3 V. Keep the bus trip under ~470 V, where
+//     the output reaches the knee of the 9.1 V output zeners.
+//   Level-shift board: +1.6 V offset AND a gain of ~0.162 (built for +-10 V
+//     inputs), which is why the INA gain is needed.
+// Calibration: unpowered, ADCRESULT4 = 2022 (VBUS_ZERO). 115 Vac, no
+// switching: DMM on the bus 157.1 V, ADCRESULT4 = 2617, so
+//   VBUS_GAIN = 157.1 / (2617 - 2022) = 157.1 / 595 = 0.2640
+// Earlier constants (0.48604, 1.6522, 1.468) belong to the board before the
+// INA gain was restored and are NOT valid any more.
+#define VBUS_ZERO 2022
+#define VBUS_GAIN 0.2640f
 
 // PFC outer voltage loop (VoltageLoop, one update per line cycle).
 // Was 0.1 / 0.01, which put the crossover at 0.006 Hz - an integral time
@@ -692,7 +699,7 @@ __interrupt void adc_isr(void)
     Iin  = AdcResult.ADCRESULT1 - 2034;
     Iout = AdcResult.ADCRESULT2 - 2020;
     Vout = AdcResult.ADCRESULT3 - 2032;
-    Vbus = AdcResult.ADCRESULT4 - 2029;
+    Vbus = AdcResult.ADCRESULT4 - VBUS_ZERO;
 
     Iin_real  = Iin  * 0.0222222;
     Vbus_real = Vbus * VBUS_GAIN;
