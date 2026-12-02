@@ -1,3 +1,27 @@
+//==================================================================
+// 400V.c - fixed 400 V bus version of 140V.c (115 Vrms in, 100 V out).
+//
+// Differences from 140V.c, everything else is identical:
+//   - Vref ramps from the bus voltage at start-up to the fixed VBUS_REF
+//     instead of following |b1|+40 (UpdateVref).
+//   - Output soft start 5x faster, VOUT_SOFT_STEP = 0.004 (80 V/s, ~1 s):
+//     the slow 140V.c ramp lets the start-up bus overshoot to ~464 V.
+//   - Vbus sense: new divider (R6 = R7 = 750 ohm, R14 not fitted) behind the
+//     +1.65 V level shifter, VBUS_ZERO / VBUS_GAIN.
+//   - Over-voltage trip VBUS_TRIP_V = 440 V.
+//
+// The bus is not regulated directly. With a fixed duty the synchronous Buck is
+// a dc transformer, Vbus = Vo/D with D = Vout_soft/Vref, and the PFC voltage
+// loop holds Vo at Vout_soft, which puts the bus at Vref (psim_bus400.c).
+//
+// HARDWARE before running at 400 V:
+//   - Cbus (10 uF film) rated >= 450 V; >= 500 V to raise the trip to 480 V.
+//   - Lb: dI = (Vbus - Vo)*D*Ts/Lb is 50 A p-p with 75 uH at 400 V. Use
+//     >= 300 uH (375 uH: 10 A p-p).
+//   - Start order unchanged: GPIO10 (Buck) first, then GPIO11 (PFC). With
+//     the PFC running and no Buck load, the IPRE_MIN floor charges the bus
+//     until the over-voltage trip stops it.
+//==================================================================
 #include "DSP28x_Project.h"
 #include <stdio.h>
 #include <string.h>
@@ -22,8 +46,8 @@ void debun(void);
 void UpdateVref(void);        // shared boost-bus reference used by both currentloop() and Busloop()
 void SetSafeOutputs(void);    // full safe state (PFC + Buck) - used by turnoff() on a real fault trip
 void SetSafeOutputsPFC(void); // PFC-leg-only safe state - used by Hold(), leaves Buck's own output alone
-void PfcLegOff(void);         // EPWM1 both arms off, valid under either carrier polarity
-void PfcDrive(float duty_cmd); // EPWM1/EPWM2 output mapping for this cycle, incl. the polarity swap
+void PfcLegOff(void);         // EPWM1 both arms off (continuous software force)
+void PfcDrive(float duty_cmd); // EPWM1/EPWM2 output mapping for this cycle (duty, carrier side, slow leg)
 void turnoff(void);          // hardware trip (protection event)
 void Hold(void);             // normal idle reset (not a fault)
 void protect(void);          // latched fault supervisor
@@ -83,11 +107,21 @@ float Vout_ref = 0;
 // regulates against). Seeded at the handover so the first regulated duty
 // equals the preload duty exactly - stepping from the flat 10% preload
 // straight to Vout_ref/Vref would otherwise jump the duty in one cycle.
-// VOUT_SOFT_STEP is per 20kHz cycle: 0.0008 -> 16 V/s, so covering the ~80V
-// from the seed (0.10*Vref, i.e. ~16-20V) to VOUT_SOFT_FINAL takes about 5s.
+// VOUT_SOFT_STEP is per 20kHz cycle: 0.004 -> 80 V/s, so covering the ~84V
+// from the seed (0.10*Vref = ~16V) to VOUT_SOFT_FINAL takes about 1.05s.
+//
+// 140V.c uses 0.0008 (16 V/s, ~5 s). At 400 V that is too slow: the bus is
+// Vo/D, so any Vo error is multiplied by 1/D, and the slow ramp keeps D near
+// 0.1 for seconds at light load, where the IPRE_MIN floor overfeeds Co and the
+// bus is lightly damped. Time-domain model (DSP loop gains, preload start at
+// Vo = 16 V, Lb = 375 uH), start-up bus peak:
+//   step 0.0008: 464 V    0.002: 427 V    0.004: 419 V
+// With 0.004 Vout_soft rises faster than the Vref ramp, so D = Vout_soft/Vref
+// never drops below its 0.10 starting value.
 #define BUCK_PRELOAD_DUTY 0.10f
+#define BUCK_DUTY_MIN     0.10f   // floor while regulating
 #define VOUT_SOFT_FINAL   100.0f
-#define VOUT_SOFT_STEP    0.0008f
+#define VOUT_SOFT_STEP    0.004f
 float Vout_soft = 0;
 
 //----- one-stop debug snapshot -------------------------------------
@@ -126,12 +160,14 @@ struct dbg_snapshot {
 struct dbg_snapshot dbg;
 
 //----- latched protection -----------------------------------------
-// Bus trip at 300 V. The old 230 V sat only 8% above the 212 V the bus actually
-// reaches in normal running - the |b1|+40 envelope peaks at 201 V and 10 uF
-// lets it swing - so normal operation was close enough to trip on its own.
-// 300 V is 40% clear of that, and still well under the 450 V bus capacitor and
-// far under the 900 V C3M0065090 switches.
-#define VBUS_TRIP_V     300.0f
+// Bus trip at 440 V. Normal running: 400 V plus the 120 Hz swing the bus
+// inherits from Vo (+-4 % -> +-16 V) plus the 20 kHz ripple, 390..418 V in the
+// model (less as sampled, after the 3.7 kHz sense filter). Start-up peak 419 V
+// with Lb = 375 uH, 424 V with 75 uH (see VOUT_SOFT_STEP). 440 V stays under a 450 V bus
+// capacitor; with a >= 500 V capacitor it can go to 480 V (the sense full
+// scale is about 518 V).
+#define VBUS_REF        400.0f   // fixed bus reference [V]
+#define VBUS_TRIP_V     440.0f
 #define VBUS_OV_CONFIRM 2       // consecutive samples (see protect())
 
 //----- input over-current trip --------------------------------------
@@ -248,14 +284,15 @@ int   starset_up_prev = 0;
 // dc term was under one count, so only the gain moved.
 #define VIN_GAIN 0.24544f
 
-// Vbus sense gain [V per ADC count]. Recalibrated 2026-11-23 after the Vbus
-// sense board was reworked: with AC applied and no switching the bus charges
-// to the line peak (110 Vac -> 155 V, less the body-diode drops, ~152 V) and
-// ADCRESULT4 read 2121. The zero (the 2029 in adc_isr) did not move, so
-//   VBUS_GAIN = 152 / (2121 - 2029) = 152 / 92 = 1.6522   (old board: 0.48604)
-// The 152 V is inferred from the line, not metered - a DMM across Cbus in the
-// same no-switching state would pin it down.
-#define VBUS_GAIN 1.6522f
+// Vbus sense, board rev. 2026-11 (R1-R5, R8-R12 = 47k, R6 = R7 = 750, R14 not
+// fitted, C1 = C2 = 1 nF), followed by the +1.65 V level shifter (gain 1):
+//   board out = Vbus * 1.5k / 471.5k = 0.003181 * Vbus   (500 V -> 1.59 V)
+//   VBUS_GAIN = (3.3 / 4096) / 0.003181 = 0.2533 V per count
+// VBUS_ZERO is the ADCRESULT4 reading with the bus at 0 V. 2029 is the old
+// board's value: re-read it with the new board unpowered, then check one point
+// against a DMM at about 200 V (expect VBUS_ZERO + ~790).
+#define VBUS_ZERO 2029
+#define VBUS_GAIN 0.2533f
 
 // PFC outer voltage loop (VoltageLoop, one update per line cycle).
 // Was 0.1 / 0.01, which put the crossover at 0.006 Hz - an integral time
@@ -391,43 +428,37 @@ float Vref_start = 0;
 #define AQ_SW_LOW   1     // force a continuous low on that output
 #define AQ_SW_HIGH  2     // force a continuous high on that output
 
-//----- EPWM1 (PFC fast leg) carrier polarity -------------------------------
+//----- EPWM1 (PFC fast leg): which side of the carrier each arm sits on ------
 // The 10uF bus only sees the DIFFERENCE between what the PFC pushes in and what
 // the Buck pulls out, 20kHz pulse by 20kHz pulse. The Buck's high side (EPWM3A)
 // conducts centred on CTR=0. The PFC delivers to the bus through whichever arm
-// is on for (1-d): with one fixed polarity that is EPWM1A (centred on CTR=0) in
-// the positive half but EPWM1B (centred on CTR=PRD) in the negative half, i.e.
-// half a carrier period away from the Buck's draw. Measured 2026-11-13 at 700W,
-// line peak: 18V p-p bus ripple in the positive half, 27V p-p in the negative
-// half (model: 18.1 / 26.6).
+// is on for (1-d): EPWM1A in the positive half, EPWM1B in the negative half.
+// If both halves used the same carrier side, that arm would sit on CTR=0 in one
+// half and on CTR=PRD in the other, half a period away from the Buck's draw.
+// Measured 2026-11-13 at 700W, line peak, before this was fixed: 18V p-p bus
+// ripple in the positive half, 27V p-p in the negative half (model 18.1 / 26.6).
 //
-// Fix: flip EPWM1's action-qualifier polarity for the negative half, so the
-// (1-d) arm is centred on CTR=0 in BOTH halves. Arm on-times as a fraction of
-// the period, C = CMPA = CMPB:
-//   NORMAL   (CxU=CLEAR, CxD=SET):  A = C/PRD about CTR=0,     B = 1-C/PRD about CTR=PRD
-//   INVERTED (CxU=SET, CxD=CLEAR):  A = 1-C/PRD about CTR=PRD, B = C/PRD about CTR=0
-// so C = (1-d)*PRD gives the right duty in both, and the ADC sample at CTR=0
-// still lands mid-ramp on the inductor current.
+// So the (1-d) arm is put on CTR=0 in BOTH halves. The action-qualifier rules
+// are set once in InitEPwmTimer() and never written again:
+//     CAU = SET, CAD = CLEAR, CBU = CLEAR, CBD = SET      (same on AQ-A and AQ-B)
+// and the side of the carrier is chosen purely by the two compare values, with
+// C = (1-d)*PRD and the unused compare parked where its event does nothing:
+//     b1 > 0 : CMPA = PRD (parked), CMPB = C   -> A = (1-d) about CTR=0,  B = d about CTR=PRD
+//     b1 < 0 : CMPA = C,  CMPB = 0 (parked)    -> A = d about CTR=PRD,    B = (1-d) about CTR=0
+// (parked CMPA=PRD only ever fires CAD=CLEAR on a signal that is already low;
+//  parked CMPB=0 only ever fires CBU=CLEAR, likewise.)
+// The ADC sample at CTR=0 lands mid-ramp on the inductor current in both halves.
 //
-// AQCTL has no shadow register - a write acts at once, while CMPA/CMPB and
-// AQCSFRC load at the next CTR=0. So the polarity is only ever changed while
-// the continuous force already holds both arms off ON THE PINS, meaning the
-// force was requested in an EARLIER ISR (pfc_force_seq != pfc_isr_seq).
-// The plain CMP both-off pair (CMPA=0, CMPB=PRD) is NOT safe on its own any
-// more: under the inverted polarity it means both arms 100% on. Always go
-// through PfcLegOff().
+// Everything written at run time - CMPA, CMPB, AQCSFRC - is shadowed and loads
+// together at CTR=0. AQ-A and AQ-B always carry the same signal, and the dead
+// band derives the two arms from it as a complementary pair, so no combination
+// of compare values can turn both arms on. The price: compare values can no
+// longer express "both arms off". That is done by the continuous software
+// force alone - always through PfcLegOff().
 #define AQ_SW_OFF          0     // no force - the action qualifier drives the output
-#define PFC_AQA_NORMAL     ((AQ_CLEAR << 4) | (AQ_SET   << 6))    // AQCTLA: CAU=CLEAR, CAD=SET
-#define PFC_AQB_NORMAL     ((AQ_CLEAR << 8) | (AQ_SET   << 10))   // AQCTLB: CBU=CLEAR, CBD=SET
-#define PFC_AQA_INVERTED   ((AQ_SET   << 4) | (AQ_CLEAR << 6))    // AQCTLA: CAU=SET,   CAD=CLEAR
-#define PFC_AQB_INVERTED   ((AQ_SET   << 8) | (AQ_CLEAR << 10))   // AQCTLB: CBU=SET,   CBD=CLEAR
 // A forced low; AQ-B forced high, which the ACTV_HIC dead band inverts to EPWM1B low.
 // Written as one word so it never depends on what a read of a shadowed register returns.
 #define PFC_CSF_BOTH_OFF   (AQ_SW_LOW | (AQ_SW_HIGH << 2))
-int           pfc_aq_inv   = 0;   // polarity now in AQCTL: 0 = NORMAL, 1 = INVERTED
-int           pfc_force_on = 0;   // both-off force currently requested
-unsigned long pfc_isr_seq  = 0;   // ISR counter
-unsigned long pfc_force_seq = 0;  // ISR in which the force was first requested
 
 int Vin = 0, Iin = 0, Vbus = 0, Iout = 0, Vout = 0;
 
@@ -592,21 +623,30 @@ void InitEPwmTimer()
     EPwm1Regs.CMPCTL.bit.SHDWBMODE = CC_SHADOW;
     EPwm1Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
     EPwm1Regs.CMPCTL.bit.LOADBMODE = CC_CTR_ZERO;
+    // Both arms forced off before the dead band is enabled: once POLSEL=ACTV_HIC is in,
+    // EPWM1B is the INVERSE of AQ-B, whose reset state is low. RLDCSF=3 writes the active
+    // register directly, so it acts on the first TBCLK edge instead of waiting for a CTR=0 load.
+    EPwm1Regs.AQSFRC.bit.RLDCSF = 3;
+    EPwm1Regs.AQCSFRC.all = PFC_CSF_BOTH_OFF;
     EPwm1Regs.DBCTL.bit.IN_MODE = DBA_RED_DBB_FED;
     EPwm1Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
     EPwm1Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
     EPwm1Regs.DBRED = 40;
     EPwm1Regs.DBFED = 40;
-    EPwm1Regs.AQCTLA.bit.CAU = AQ_CLEAR;
-    EPwm1Regs.AQCTLA.bit.CAD = AQ_SET;     // was AQ_CLEAR - with no SET action anywhere, EPWM1A/B could never go high; combined with
-                                            // IN_MODE/POLSEL below this forced both switches on this leg permanently HIGH (shoot-through).
+    // Fixed for good - see the block comment at PFC_CSF_BOTH_OFF. With IN_MODE=DBA_RED_DBB_FED
+    // the falling-edge path, and so EPWM1B, is fed from AQ-B, so AQCTLB must equal AQCTLA.
+    EPwm1Regs.AQCTLA.bit.CAU = AQ_SET;
+    EPwm1Regs.AQCTLA.bit.CAD = AQ_CLEAR;
+    EPwm1Regs.AQCTLA.bit.CBU = AQ_CLEAR;
+    EPwm1Regs.AQCTLA.bit.CBD = AQ_SET;
+    EPwm1Regs.AQCTLB.bit.CAU = AQ_SET;
+    EPwm1Regs.AQCTLB.bit.CAD = AQ_CLEAR;
     EPwm1Regs.AQCTLB.bit.CBU = AQ_CLEAR;
-    EPwm1Regs.AQCTLB.bit.CBD = AQ_SET;     // kept in sync with AQCTLA. With IN_MODE=DBA_RED_DBB_FED the falling-edge path, and so
-                                            // EPWM1B, is fed from AQ-B: CMPB and AQCTLB are live and must always track CMPA/AQCTLA.
-    EPwm1Regs.AQSFRC.bit.RLDCSF = 0;        // AQCSFRC loads at CTR=0, the same boundary as the CMP shadows
-    EPwm1Regs.AQCSFRC.all = PFC_CSF_BOTH_OFF;   // forced both-off until PfcDrive() releases it
-    EPwm1Regs.CMPA.half.CMPA = 0;          // both arms off before the first ISR - the reset value 0/0 leaves EPWM1B 100% on
-    EPwm1Regs.CMPB = 2250;
+    EPwm1Regs.AQCTLB.bit.CBD = AQ_SET;
+    EPwm1Regs.CMPA.half.CMPA = 2250;       // both compares parked; the force above is what keeps the arms off
+    EPwm1Regs.CMPB = 0;
+    EPwm1Regs.AQSFRC.bit.RLDCSF = 0;        // from here AQCSFRC is shadowed and loads at CTR=0, like the CMPs
+    EPwm1Regs.AQCSFRC.all = PFC_CSF_BOTH_OFF;   // same value into the shadow, so the first CTR=0 load keeps it
 
     //----------------------------------------------------------------
     // EPWM2 = totem-pole PFC leg B - this is the role your old EPWM3 had.
@@ -684,13 +724,12 @@ void InitEPwmTimer()
 
 __interrupt void adc_isr(void)
 {
-    pfc_isr_seq++;   // lets PfcDrive() tell a force requested this ISR from one already on the pins
 
     Vin  = AdcResult.ADCRESULT0 - 1548;
     Iin  = AdcResult.ADCRESULT1 - 2034;
     Iout = AdcResult.ADCRESULT2 - 2020;
     Vout = AdcResult.ADCRESULT3 - 2032;
-    Vbus = AdcResult.ADCRESULT4 - 2029;
+    Vbus = AdcResult.ADCRESULT4 - VBUS_ZERO;
 
     Iin_real  = Iin  * 0.0222222;
     Vbus_real = Vbus * VBUS_GAIN;
@@ -1043,19 +1082,13 @@ void UpdateVref(void)
         Vref_start = Vbus_real;
     }
 
-    float vref_full;
-    if(fabsf(b1) > 100)   // b1 = PLL-locked, filtered reconstruction of Vac (same source currentloop() uses)
-    {
-        vref_full = fabsf(b1) + 40;
-    }
-    else
-    {
-        vref_full = 140;
-    }
-
-    Vref = Vref_start + (vref_full - Vref_start) * ramp;
-
-    if(Vref < vref_full) Vref = vref_full;
+    // Fixed bus. Start from where the bus actually is (the line peak, about
+    // 163 V, before the PFC switches) and reach VBUS_REF at the end of the
+    // Ipre_max ramp (~0.95 s). 140V.c also clamps Vref to at least the target,
+    // which here would jump it to 400 V on the first cycle: the feedforward
+    // would then assume 400 V on a 163 V bus, a duty error of 0.59 at the line
+    // peak that the P term could only cancel with ~14 A of current error.
+    Vref = Vref_start + (VBUS_REF - Vref_start) * ramp;
 
     if(Vref < VREF_MIN) Vref = VREF_MIN;
 }
@@ -1086,7 +1119,7 @@ void Busloop(void)
 
             Vbus_duty = Vout_soft / Vref;
             if(Vbus_duty > 0.90) Vbus_duty = 0.90;
-            if(Vbus_duty < 0.10) Vbus_duty = 0.10;
+            if(Vbus_duty < BUCK_DUTY_MIN) Vbus_duty = BUCK_DUTY_MIN;
         }
         else
         {
@@ -1105,88 +1138,55 @@ void Busloop(void)
 }
 
 //----------------------------------------------------------------------
-// EPWM1 both arms off, whatever polarity AQCTL currently holds.
-// The continuous force is what does it. The CMP pair written alongside is the
-// one that also means both-off under the CURRENT polarity, so the underlying
-// action-qualifier state agrees with the force. Both load at the next CTR=0.
+// EPWM1 both arms off. The continuous force is the only way to express this
+// now (see the block comment at PFC_CSF_BOTH_OFF). Shadowed: lands at the next
+// CTR=0, the same boundary a duty update would.
 //----------------------------------------------------------------------
 void PfcLegOff(void)
 {
     EPwm1Regs.AQCSFRC.all = PFC_CSF_BOTH_OFF;
-    if(pfc_aq_inv)
-    {
-        EPwm1Regs.CMPA.half.CMPA = 2250;   // INVERTED: A = 1 - CMPA/PRD = 0
-        EPwm1Regs.CMPB = 0;                //           B = CMPB/PRD     = 0
-    }
-    else
-    {
-        EPwm1Regs.CMPA.half.CMPA = 0;      // NORMAL:   A = CMPA/PRD     = 0
-        EPwm1Regs.CMPB = 2250;             //           B = 1 - CMPB/PRD = 0
-    }
-    if(!pfc_force_on)
-    {
-        pfc_force_on  = 1;
-        pfc_force_seq = pfc_isr_seq;
-    }
 }
 
 //----------------------------------------------------------------------
-// Per-cycle output mapping while the PFC runs. See the block comment at
-// PFC_AQA_NORMAL for why the polarity follows the sign of the line voltage.
+// Per-cycle output mapping while the PFC runs. Only shadowed registers are
+// written, so everything below takes effect together at the next CTR=0.
 //
-//   b1 > 0 : NORMAL,   EPWM1B = boost arm (d),  EPWM1A = (1-d) about CTR=0
-//   b1 < 0 : INVERTED, EPWM1A = boost arm (d),  EPWM1B = (1-d) about CTR=0
+//   |b1| < 2 : both fast-leg arms and both slow-leg arms off
+//   b1 > 0   : EPWM1B = boost arm (d) about CTR=PRD, EPWM1A = (1-d) about CTR=0
+//   b1 < 0   : EPWM1A = boost arm (d) about CTR=PRD, EPWM1B = (1-d) about CTR=0
 //
-// Sequence at a zero crossing (each write lands at the next CTR=0 unless noted):
-//   ISR n   |b1| < 2      : request both-off force            -> pins off from cycle n+1
-//   ISR n+1 force is live : flip AQCTL (immediate, pins held) ; if now outside the
-//                           window also load the duty and release -> switching from n+2
-// If b1 ever steps across the window without an ISR landing inside it, the
-// polarity mismatch itself forces one off cycle first - a swap never happens
-// with live pulses. The first cycle after a release misses half of the (1-d)
-// arm's pulse (its body diode carries that), exactly as the old code did.
+// The first cycle after the force is released misses half of the (1-d) arm's
+// pulse (its body diode carries that), as the fast leg always has.
 //----------------------------------------------------------------------
 void PfcDrive(float duty_cmd)
 {
-    int want_inv   = (b1 < 0.0f);
-    int in_window  = (b1 < 2 && b1 > -2);
-    int force_live = (pfc_force_on && pfc_isr_seq != pfc_force_seq);
-
-    if(force_live && want_inv != pfc_aq_inv)
-    {
-        EPwm1Regs.AQCTLA.all = want_inv ? PFC_AQA_INVERTED : PFC_AQA_NORMAL;
-        EPwm1Regs.AQCTLB.all = want_inv ? PFC_AQB_INVERTED : PFC_AQB_NORMAL;
-        pfc_aq_inv = want_inv;
-    }
-
-    if(in_window || want_inv != pfc_aq_inv)
+    if(b1 < 2 && b1 > -2)
     {
         PfcLegOff();
         EPwm2Regs.AQCSFRC.bit.CSFA = AQ_SW_LOW;    // both slow-leg arms off through the zero crossing
         EPwm2Regs.AQCSFRC.bit.CSFB = AQ_SW_LOW;
     }
+    else if(b1 > 0)
+    {
+        EPwm1Regs.CMPA.half.CMPA = 2250;                 // parked
+        EPwm1Regs.CMPB = (1 - duty_cmd) * 2250;
+        EPwm1Regs.AQCSFRC.all = AQ_SW_OFF;
+        EPwm2Regs.AQCSFRC.bit.CSFA = AQ_SW_LOW;
+        EPwm2Regs.AQCSFRC.bit.CSFB = AQ_SW_HIGH;
+    }
     else
     {
         EPwm1Regs.CMPA.half.CMPA = (1 - duty_cmd) * 2250;
-        EPwm1Regs.CMPB = (1 - duty_cmd) * 2250;
-        EPwm1Regs.AQCSFRC.all = AQ_SW_OFF;         // release, at the same CTR=0 the duty loads
-        pfc_force_on = 0;
-        if(want_inv)
-        {
-            EPwm2Regs.AQCSFRC.bit.CSFA = AQ_SW_HIGH;
-            EPwm2Regs.AQCSFRC.bit.CSFB = AQ_SW_LOW;
-        }
-        else
-        {
-            EPwm2Regs.AQCSFRC.bit.CSFA = AQ_SW_LOW;
-            EPwm2Regs.AQCSFRC.bit.CSFB = AQ_SW_HIGH;
-        }
+        EPwm1Regs.CMPB = 0;                              // parked
+        EPwm1Regs.AQCSFRC.all = AQ_SW_OFF;
+        EPwm2Regs.AQCSFRC.bit.CSFA = AQ_SW_HIGH;
+        EPwm2Regs.AQCSFRC.bit.CSFB = AQ_SW_LOW;
     }
 }
 
 void SetSafeOutputsPFC(void)
 {
-    PfcLegOff();                    // both EPWM1 arms off - polarity-independent, see PfcLegOff()
+    PfcLegOff();                    // both EPWM1 arms off
     EPwm2Regs.AQCSFRC.bit.CSFA = AQ_SW_LOW;   // both slow-leg arms off
     EPwm2Regs.AQCSFRC.bit.CSFB = AQ_SW_LOW;
     
