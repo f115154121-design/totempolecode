@@ -174,8 +174,14 @@ struct dbg_snapshot dbg;
 // STAGED: run at 300 V first, then 400 V. At 300 V the trip keeps the same
 // ~5 % margin over the scaled start-up peak (419 V * 0.75 = ~314 V) as 440 V
 // does at 400 V. For the 400 V stage set VBUS_REF 400 / VBUS_TRIP_V 440.
+// 2026-12-04: 330 V proved too tight on the bench. 14 ohm, Vo 60 V, start-up:
+// Vbus_real rose smoothly to 330.3 / 330.0 / 330.8 at a 120 Hz ripple peak
+// (ripple 296..331 V read, not zero-crossing noise) and tripped. Bus = Vref *
+// Vo/Vout_soft, so a few % Vo overshoot after the ramp moves the bus 1:1, and
+// Vbus_real reads ~7 V above the true average (CTR=0 sampling). 360 V leaves
+// 90 V under the 450 V capacitor.
 #define VBUS_REF        300.0f   // fixed bus reference [V] - stage 1 of 2
-#define VBUS_TRIP_V     330.0f
+#define VBUS_TRIP_V     360.0f
 #define VBUS_OV_CONFIRM 2       // consecutive samples (see protect())
 // Zero-crossing blanking of the bus over-voltage check (2026-12-02).
 // Near a zero crossing 1-d = |v|/Vbus is small, so the PFC fast-leg edge
